@@ -94,6 +94,78 @@ class HardwareManager:
         logger.warning("PWM kontrol dosyası bulunamadı!")
         return None
 
+    def detect_system_capabilities(self):
+        """
+        Sistemdeki mevcut donanım ve yazılım araçlarını otomatik olarak tespit eder.
+        Bu sayede uygulama farklı Linux dağıtımlarında ve farklı donanımlarda
+        yüklü olan araçlara göre doğru komutu seçer.
+
+        Döndürdüğü sözlük (dict) anahtarları:
+          - 'fan_control'    : bool  — HP fan PWM kontrolü destekleniyor mu?
+          - 'gpu_vendor'     : str   — 'nvidia', 'amd', 'intel' veya 'unknown'
+          - 'backlight_cmd'  : str   — Parlaklık komutu adı ('brightnessctl', 'light') ya da None
+          - 'power_manager'  : str   — Güç profil yöneticisi ('powerprofilesctl', 'tuned-adm') ya da None
+          - 'nvidia_settings': bool  — nvidia-settings aracı mevcut mu?
+        """
+        caps = {
+            'fan_control':     False,
+            'gpu_vendor':      'unknown',
+            'backlight_cmd':   None,
+            'power_manager':   None,
+            'nvidia_settings': False,
+        }
+
+        # --- 1. Fan PWM kontrolü ---
+        # HP Victus'a özgü pwm1_enable dosyası bulunduysa fan kontrolü aktiftir.
+        caps['fan_control'] = (self.pwm_path is not None)
+
+        # --- 2. GPU tespiti ---
+        # /sys/class/hwmon altındaki hwmon 'name' dosyalarını tara.
+        for name_path in glob.glob('/sys/class/hwmon/hwmon*/name'):
+            try:
+                with open(name_path, 'r') as f:
+                    name = f.read().strip().lower()
+                if name in ('amdgpu', 'radeon'):
+                    caps['gpu_vendor'] = 'amd'
+                    break
+                elif name == 'nvidia':
+                    caps['gpu_vendor'] = 'nvidia'
+                    break
+                elif name in ('i915', 'xe', 'intel'):
+                    caps['gpu_vendor'] = 'intel'
+                    # Intel bulunsa bile devam et — daha iyi eşleşme olabilir
+            except OSError:
+                pass
+        # /proc/driver/nvidia varlığını da kontrol et (nvidia modülü yüklüyse)
+        if caps['gpu_vendor'] == 'unknown' and os.path.isdir('/proc/driver/nvidia'):
+            caps['gpu_vendor'] = 'nvidia'
+
+        # --- 3. nvidia-settings aracı ---
+        caps['nvidia_settings'] = shutil.which('nvidia-settings') is not None
+
+        # --- 4. Parlaklık (backlight) aracı ---
+        # Önce brightnessctl, sonra light, yoksa None.
+        for tool in ('brightnessctl', 'light', 'xbacklight'):
+            if shutil.which(tool) is not None:
+                caps['backlight_cmd'] = tool
+                break
+
+        # --- 5. Güç profil yöneticisi ---
+        # powerprofilesctl (GNOME/Fedora) veya tuned-adm (RHEL/CentOS/openSUSE)
+        for tool in ('powerprofilesctl', 'tuned-adm'):
+            if shutil.which(tool) is not None:
+                caps['power_manager'] = tool
+                break
+
+        logger.info(
+            f"[Tespit] fan_control={caps['fan_control']} | "
+            f"GPU={caps['gpu_vendor']} | "
+            f"backlight={caps['backlight_cmd']} | "
+            f"power_manager={caps['power_manager']} | "
+            f"nvidia-settings={caps['nvidia_settings']}"
+        )
+        return caps
+
     def _read_file_safe(self, filepath):
         """Bir dosyayı güvenli şekilde okur, hata olursa None döndürür."""
         if not filepath:
