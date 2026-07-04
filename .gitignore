@@ -1,0 +1,18 @@
+# Python önbellek dosyaları
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Log dosyaları
+*.log
+~/.victus_fan.log
+
+# Sanal ortam
+venv/
+.venv/
+
+# IDE/editor
+.vscode/
+.idea/
+*.swp
