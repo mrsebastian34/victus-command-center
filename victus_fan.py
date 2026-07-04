@@ -3,6 +3,7 @@ import customtkinter as ctk
 import tkinter as tk
 import os
 import glob
+import shutil
 import subprocess
 import threading
 import logging
@@ -26,14 +27,20 @@ Bu uygulama, daha okunaklı ve yönetilebilir olması için "Nesne Yönelimli Pr
 mantığıyla (yani Sınıflar / Class'lar kullanılarak) yazılmıştır.
 
 Uygulama temel olarak iki "Uzman" parçaya ayrılmıştır:
-1. HardwareManager (Donanım Yöneticisi): Arayüzün ne olduğu umrunda değildir. 
-   Sadece fan devri okumak, Linux dosyalarına (/sys/class/hwmon) erişmek ve 
-   sisteme komut göndermekle sorumludur.
+1. HardwareManager (Donanım Yöneticisi): Arayüzün ne olduğu umrunda değildir.
+   Sadece fan devri okumak, Linux dosyalarına (/sys/class/hwmon) erişmek,
+   sisteme komut göndermek ve sistemi otomatik olarak tespit etmekle sorumludur.
+   detect_system_capabilities() ile açılışta sistemi tarar:
+     - GPU tipi (Nvidia, AMD, entegre)
+     - Parlaklık aracı (brightnessctl, light veya desteksiz)
+     - Güç profil yöneticisi (powerprofilesctl veya desteksiz)
+     - Fan kontrol desteği (HP Victus pwm1_enable dosyası)
 
 2. VictusApp (Arayüz Yöneticisi): Donanımın Linux'ta nerede olduğuyla ilgilenmez.
    HardwareManager'a "Bana sıcaklığı ver" der, ekrana çizer.
    Butona basıldığında HardwareManager'a "Fanı turboya al" der.
-   
+   Fan kontrolü desteklenmiyorsa ilgili butonları devre dışı bırakır.
+
 Bu şekilde "Arayüz" ve "Arka Plan" kodları birbirine girmemiş olur. (Buna "Kapsülleme/Encapsulation" denir).
 """
 
@@ -50,12 +57,16 @@ class HardwareManager:
         self.fan2_path = self._find_sensor_path('fan2_input')
         self.cpu_temp_path = self._find_sensor_path('temp1_input')
         self.pwm_path = self._find_pwm_path()
-        
+
+        # Sistem yeteneklerini otomatik olarak tespit et
+        self.capabilities = self.detect_system_capabilities()
+
         # Bulunan yolları logla — hata ayıklarken çok işe yarar
         logger.info(f"Fan1 yolu: {self.fan1_path}")
         logger.info(f"Fan2 yolu: {self.fan2_path}")
         logger.info(f"CPU sıcaklık yolu: {self.cpu_temp_path}")
         logger.info(f"PWM yolu: {self.pwm_path}")
+        logger.info(f"Sistem yetenekleri: {self.capabilities}")
 
     def _find_sensor_path(self, sensor_name):
         # Başında alt çizgi (_) olan fonksiyonlar, sınıfın sadece kendi içinde kullandığı gizli (private) yardımcı fonksiyonlardır.
@@ -185,17 +196,88 @@ class HardwareManager:
         thread.start()
 
     def activate_performance_mode(self):
-        """Oyun / Yüksek Güç komutlarını sisteme yollar."""
-        self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=1" 2>/dev/null')
-        self._run_command_async("brightnessctl s 100% 2>/dev/null")
-        self._run_command_async("powerprofilesctl set performance 2>/dev/null")
+        """
+        Oyun / Yüksek Güç modunu etkinleştirir.
+        Tespit edilen araçlara göre doğru komutu dinamik olarak seçer.
+        """
+        caps = self.capabilities
+
+        # GPU hız profilini maksimuma çek
+        if caps['nvidia_settings'] and caps['gpu_vendor'] == 'nvidia':
+            self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=1" 2>/dev/null')
+            logger.info("[Performans] Nvidia GPU: yüksek performans modu.")
+        elif caps['gpu_vendor'] == 'amd':
+            # AMD GPU için DPM performans seviyesi ayarla
+            self._run_command_async(
+                "for f in /sys/class/drm/card*/device/power_dpm_force_performance_level; "
+                "do [ -f \"$f\" ] && echo high > \"$f\"; done 2>/dev/null"
+            )
+            logger.info("[Performans] AMD GPU: yüksek performans seviyesi.")
+        else:
+            logger.info("[Performans] Desteklenen GPU bulunamadı, GPU komutu atlandı.")
+
+        # Parlaklığı %100'e çek
+        backlight = caps['backlight_cmd']
+        if backlight == 'brightnessctl':
+            self._run_command_async("brightnessctl s 100% 2>/dev/null")
+        elif backlight == 'light':
+            self._run_command_async("light -S 100 2>/dev/null")
+        elif backlight == 'xbacklight':
+            self._run_command_async("xbacklight -set 100 2>/dev/null")
+        else:
+            logger.info("[Performans] Parlaklık aracı bulunamadı, atlandı.")
+
+        # Güç profilini yüksek performansa ayarla
+        pm = caps['power_manager']
+        if pm == 'powerprofilesctl':
+            self._run_command_async("powerprofilesctl set performance 2>/dev/null")
+        elif pm == 'tuned-adm':
+            self._run_command_async("tuned-adm profile throughput-performance 2>/dev/null")
+        else:
+            logger.info("[Performans] Güç profil yöneticisi bulunamadı, atlandı.")
+
         logger.info("Performans modu aktif edildi.")
 
     def activate_daily_mode(self):
-        """Günlük / Tasarruf komutlarını sisteme yollar."""
-        self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=0" 2>/dev/null')
-        self._run_command_async("brightnessctl s 50% 2>/dev/null")
-        self._run_command_async("powerprofilesctl set balanced 2>/dev/null")
+        """
+        Günlük / Güç Tasarrufu modunu etkinleştirir.
+        Tespit edilen araçlara göre doğru komutu dinamik olarak seçer.
+        """
+        caps = self.capabilities
+
+        # GPU'yu güç tasarrufu moduna al
+        if caps['nvidia_settings'] and caps['gpu_vendor'] == 'nvidia':
+            self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=0" 2>/dev/null')
+            logger.info("[Günlük] Nvidia GPU: güç tasarrufu modu.")
+        elif caps['gpu_vendor'] == 'amd':
+            self._run_command_async(
+                "for f in /sys/class/drm/card*/device/power_dpm_force_performance_level; "
+                "do [ -f \"$f\" ] && echo auto > \"$f\"; done 2>/dev/null"
+            )
+            logger.info("[Günlük] AMD GPU: otomatik güç yönetimi.")
+        else:
+            logger.info("[Günlük] Desteklenen GPU bulunamadı, GPU komutu atlandı.")
+
+        # Parlaklığı %50'ye düşür
+        backlight = caps['backlight_cmd']
+        if backlight == 'brightnessctl':
+            self._run_command_async("brightnessctl s 50% 2>/dev/null")
+        elif backlight == 'light':
+            self._run_command_async("light -S 50 2>/dev/null")
+        elif backlight == 'xbacklight':
+            self._run_command_async("xbacklight -set 50 2>/dev/null")
+        else:
+            logger.info("[Günlük] Parlaklık aracı bulunamadı, atlandı.")
+
+        # Güç profilini dengeli moda al
+        pm = caps['power_manager']
+        if pm == 'powerprofilesctl':
+            self._run_command_async("powerprofilesctl set balanced 2>/dev/null")
+        elif pm == 'tuned-adm':
+            self._run_command_async("tuned-adm profile balanced 2>/dev/null")
+        else:
+            logger.info("[Günlük] Güç profil yöneticisi bulunamadı, atlandı.")
+
         logger.info("Günlük mod aktif edildi.")
 
     def kill_games(self):
@@ -249,6 +331,9 @@ class VictusApp(ctk.CTk):  # CTk sınıfının tüm güçlerini (pencere oluştu
 
         # 5. Aşama: Ekrana objeleri yerleştirmeye (çizmeye) başlıyoruz.
         self._build_ui()
+
+        # 5.1 Aşama: Fan kontrolü uyumluluğunu kontrol et, gerekirse butonları kilitle
+        self._apply_fan_compat_ui()
         
         # 6. Aşama: Sensör veri okuma döngüsünü başlatıyoruz.
         self._update_loop()
@@ -312,6 +397,19 @@ class VictusApp(ctk.CTk):  # CTk sınıfının tüm güçlerini (pencere oluştu
                                        command=lambda: self._cmd_set_fan(0))
         self.btn_turbo.pack(side="left", padx=5, expand=True, fill="x")
 
+        # Sistem Bilgi Etiketi — tespit edilen donanım/araçları özet gösterir
+        caps = self.hw.capabilities
+        gpu_str = caps['gpu_vendor'].upper()
+        bl_str  = caps['backlight_cmd'] or "Yok"
+        pm_str  = caps['power_manager']  or "Yok"
+        self.lbl_sysinfo = ctk.CTkLabel(
+            self.sensor_card,
+            text=f"GPU: {gpu_str}  |  Parlaklık: {bl_str}  |  Güç Profili: {pm_str}",
+            font=ctk.CTkFont(size=10),
+            text_color="gray"
+        )
+        self.lbl_sysinfo.pack(pady=(0, 12))
+
         # --- AKILLI OTOMATİK MOD KARTI ---
         self.smart_card = ctk.CTkFrame(self, corner_radius=15)
         self.smart_card.pack(fill="x", padx=20, pady=10)
@@ -368,7 +466,46 @@ class VictusApp(ctk.CTk):  # CTk sınıfının tüm güçlerini (pencere oluştu
     # --------------------------------------------------------------------------
     # BUTON AKSİYONLARI VE ZAMAN DÖNGÜSÜ (EVENTS)
     # --------------------------------------------------------------------------
-    
+
+    def _apply_fan_compat_ui(self):
+        """
+        Fan kontrol uyumluluğuna göre arayüzü ayarlar.
+        HP Victus pwm1_enable dosyası bulunamazsa fan ve akıllı mod butonlarını
+        devre dışı bırakır ve kullanıcıya açıklayıcı bir mesaj gösterir.
+        """
+        if not self.hw.capabilities['fan_control']:
+            # Fan kontrolü desteklenmiyor — butonları kilitle
+            self.btn_auto.configure(
+                state="disabled",
+                text="OTOMATİK FAN (Desteklenmiyor)",
+                fg_color="#555",
+                hover_color="#555"
+            )
+            self.btn_turbo.configure(
+                state="disabled",
+                text="TURBO FAN (Desteklenmiyor)",
+                fg_color="#555",
+                hover_color="#555"
+            )
+            self.btn_smart_auto.configure(
+                state="disabled",
+                text="AKILLI MOD (Desteklenmiyor)",
+                fg_color="#555",
+                hover_color="#555"
+            )
+            self.lbl_fan_mode.configure(
+                text="Fan Kontrolü: Bu sistemde desteklenmiyor ⚠️",
+                text_color="#e67e22"
+            )
+            self.lbl_smart_status.configure(text="● N/A", text_color="gray")
+            self.status_lbl.configure(
+                text="⚠️ HP Victus fan kontrolü bu sistemde algılanamadı.",
+                text_color="#e67e22"
+            )
+            logger.warning("Fan kontrol uyumluluğu yok — butonlar devre dışı bırakıldı.")
+        else:
+            self.status_lbl.configure(text="✅ Sistem Hazır — Fan kontrolü aktif.", text_color="#2ecc71")
+
     def _update_loop(self):
         """Sensör verilerini hızlıca güncelleyen döngü (her 0.8 saniye)."""
         try:

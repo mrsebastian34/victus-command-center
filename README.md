@@ -1,52 +1,137 @@
 # Victus Command Center
 
-HP Victus serisi dizüstü bilgisayarlar için özel olarak geliştirilmiş, Linux üzerinde çalışan fan ve performans kontrol uygulamasıdır. `CustomTkinter` kütüphanesi kullanılarak tasarlanmış modern bir arayüze (GUI) sahiptir.
+<p align="center">
+  <img src="./victus_icon.png" alt="Victus Command Center" width="80"/>
+</p>
 
-![Victus Command Center](./victus_icon.png)
+<p align="center">
+  <b>HP Victus serisi için geliştirilmiş Linux fan ve performans kontrol arayüzü.</b><br/>
+  CustomTkinter tabanlı modern GUI · Akıllı otomatik fan modu · Dinamik sistem tespiti
+</p>
 
-## Özellikler
+---
 
-- **Donanım İzleme:** CPU, GPU sıcaklıklarını ve Fan devirlerini anlık olarak izleyebilirsiniz.
-- **Fan Kontrolü:** Turbo (Maksimum Hız) ve Otomatik fan modları arasında kolayca geçiş yapabilirsiniz.
-- **Akıllı Otomatik Mod:** Sıcaklık belirli bir dereceyi (ör. 80°C) aştığında fanı otomatik olarak Turbo moduna alır. Sıcaklık güvenli seviyeye (ör. 65°C) düştüğünde tekrar Otomatik moduna çevirir.
-- **Performans Modları:** Oyun (Yüksek Performans) ve Günlük (Tasarruf) modları arasında geçiş yaparak ekran parlaklığı, güç profili ve ekran kartı (Nvidia/AMD) performans modunu anında ayarlayabilirsiniz.
-- **Oyunları Kapatma (Kill Games):** Arka planda takılı kalan oyunları veya ağır işlemleri (Steam, CS2 vb.) tek tuşla güvenli bir şekilde kapatır.
+## ✨ Özellikler
 
-## Sistem Gereksinimleri
+| Özellik | Açıklama |
+|---|---|
+| 🌡️ **Donanım İzleme** | CPU ve GPU sıcaklıklarını, fan devirlerini gerçek zamanlı gösterir |
+| 🌀 **Fan Kontrolü** | Turbo (Maksimum Hız) ve Otomatik modları arasında tek tuşla geçiş |
+| 🧠 **Akıllı Otomatik Mod** | 80°C üstünde turbo devreye girer, 65°C altında otomatiğe döner |
+| 🎮 **Performans Modları** | Oyun (Yüksek Güç) ve Günlük (Tasarruf) modları |
+| 🔍 **Otomatik Sistem Tespiti** | Açılışta GPU, parlaklık aracı ve güç profil yöneticisini algılar |
+| ❌ **Kill Games** | Steam, CS2 ve benzeri oyunları tek tuşla güvenli kapatır |
+| 🎨 **Tema Desteği** | Koyu / Açık tema geçişi |
 
-- Linux işletim sistemi (Ubuntu, Debian, Fedora, Arch vs.)
-- Python 3.x
-- `pkexec` (Polkit) – Arayüz üzerinden yönetici yetkileri kullanabilmek için gereklidir.
+---
 
-## Kurulum
+## 🔍 Otomatik Sistem Tespiti Nasıl Çalışır?
 
-Uygulamayı sisteminize tamamen kurmak ve başlatıcı menüsüne eklemek için şu adımları izleyin:
+Uygulama her açılışta sisteminizi tarar ve bulduğu araçlara göre doğru komutları otomatik seçer:
 
-1. Bu depoyu indirin (Clone/Download).
-2. Terminali açın ve projenin bulunduğu klasöre girin:
-   ```bash
-   cd Victus-App
-   ```
-3. Kurulum betiğini çalıştırılabilir yapın:
-   ```bash
-   chmod +x install.sh
-   ```
-4. Kurulum betiğini yönetici yetkisi ile (sudo) çalıştırın:
-   ```bash
-   sudo ./install.sh
-   ```
+- **GPU:** `amdgpu`, `radeon`, `nvidia`, `i915` (Intel) — hwmon sürücüsünden okunur
+- **Parlaklık:** `brightnessctl` → `light` → `xbacklight` sırasıyla aranır
+- **Güç Profili:** `powerprofilesctl` (GNOME/Ubuntu) veya `tuned-adm` (Fedora/RHEL)
+- **Fan Kontrolü:** HP'ye özgü `/sys/class/hwmon/hwmon*/pwm1_enable` dosyası aranır
 
-Kurulum tamamlandıktan sonra, uygulama menünüzden **"Victus Command Center"** uygulamasını aratarak çalıştırabilirsiniz. Fan kontrolleri root yetkisi gerektirdiği için uygulama açılırken bir kereliğine yönetici şifreniz istenecektir.
+Eğer sisteminizde bir araç yüklü değilse ilgili işlem sessizce atlanır — hiçbir şey çökmez.
 
-## Manuel Çalıştırma (Geliştiriciler İçin)
+> ⚠️ **Fan Kontrolü Sadece HP Victus Serisi İçin Çalışır.**
+> Desteklenmeyen sistemlerde fan butonları otomatik olarak kilitlenir ve kullanıcıya açıklayıcı bir mesaj gösterilir. Diğer özellikler (sıcaklık izleme, performans modları, Kill Games) tüm Linux sistemlerinde çalışır.
 
-Uygulamayı kurmadan doğrudan çalıştırmak isterseniz, bağımlılıkları yükledikten sonra sudo ile çalıştırabilirsiniz:
+---
+
+## 🖥️ Sistem Gereksinimleri
+
+- **İşletim Sistemi:** Linux (Ubuntu, Fedora, Debian, Arch, openSUSE, vb.)
+- **Python:** 3.8 veya üstü
+- **Zorunlu:** `python3-tk` (Tkinter)
+- **Fan Kontrolü için:** `pkexec` (Polkit) veya `sudo`
+
+### Önerilen Araçlar (Otomatik Algılanır)
+```
+brightnessctl    # Parlaklık kontrolü için
+powerprofilesctl # Güç profili için (GNOME Power Profiles)
+nvidia-settings  # Nvidia GPU için
+```
+
+---
+
+## 🚀 Kurulum
+
+### Yöntem 1: Otomatik Kurulum (Tavsiye Edilen)
 
 ```bash
+git clone https://github.com/KULLANICI_ADINIZ/victus-command-center.git
+cd victus-command-center
+chmod +x install.sh
+sudo ./install.sh
+```
+
+Kurulum tamamlandıktan sonra uygulama menüsünden **"Victus Command Center"** arayarak çalıştırabilirsiniz.
+
+### Yöntem 2: Manuel Çalıştırma (Geliştirici)
+
+```bash
+git clone https://github.com/KULLANICI_ADINIZ/victus-command-center.git
+cd victus-command-center
 pip3 install -r requirements.txt
 sudo python3 victus_fan.py
 ```
 
-## Lisans ve Uyarılar
+> **Not:** Fan hızı değiştirmek için `sudo` gereklidir. Sıcaklık okuma ve performans modları sudo olmadan da çalışır.
 
-Bu uygulama, donanıma doğrudan erişerek `/sys/class/hwmon` dosyalarına yazar. Lütfen sorumluluğun size ait olduğunu unutmayın. Herhangi bir hatalı fan yapılandırması aşırı ısınmaya sebep olabilir.
+---
+
+## 📁 Proje Yapısı
+
+```
+victus-command-center/
+├── victus_fan.py        # Ana uygulama — HardwareManager + VictusApp
+├── install.sh           # Otomatik kurulum betiği
+├── requirements.txt     # Python bağımlılıkları
+├── victus-fan.desktop   # Masaüstü kısayolu tanımı
+├── victus_icon.png      # Uygulama ikonu
+└── .gitignore
+```
+
+---
+
+## 🧩 Mimari
+
+Uygulama iki ana sınıfa ayrılmıştır:
+
+```
+HardwareManager          VictusApp (GUI)
+─────────────────        ──────────────────
+detect_system_caps() ──► Tespit sonuçlarını göster
+read_sensors()       ──► Sıcaklık / RPM etiketlerini güncelle
+set_fan_mode()       ──► Turbo / Otomatik buton aksiyonu
+activate_perf_mode() ──► Oyun Modu butonu
+activate_daily_mode()──► Günlük Mod butonu
+kill_games()         ──► Kill Games butonu
+```
+
+---
+
+## 🤝 Katkıda Bulunma
+
+Her türlü katkıya açığız! Yeni özellik, hata düzeltme veya belgelendirme iyileştirmeleri için:
+
+1. Bu depoyu **Fork** edin
+2. Yeni bir dal oluşturun: `git checkout -b ozellik/yeni-ozellik-adi`
+3. Değişikliklerinizi commit edin: `git commit -m "feat: yeni özellik açıklaması"`
+4. Dalınıza push edin: `git push origin ozellik/yeni-ozellik-adi`
+5. Bir **Pull Request** açın
+
+---
+
+## ⚠️ Uyarı
+
+Bu uygulama donanıma doğrudan erişerek `/sys/class/hwmon` dosyalarına yazar. Lütfen sorumluluğun size ait olduğunu unutmayın. Hatalı fan yapılandırması aşırı ısınmaya sebep olabilir.
+
+---
+
+## 📄 Lisans
+
+MIT Lisansı — Özgürce kullanabilir, değiştirebilir ve dağıtabilirsiniz.
