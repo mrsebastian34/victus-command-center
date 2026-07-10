@@ -25,6 +25,19 @@
 
 ---
 
+## 🔒 Güvenlik
+
+Bu uygulama güvenlik odaklı tasarlanmıştır:
+
+- **Root olarak çalışmaz:** GUI normal kullanıcı yetkisiyle çalışır. Yalnızca fan kontrol dosyasına yazma için minimal yetki yükseltmesi yapılır.
+- **Shell injection koruması:** Tüm harici komutlar `shell=False` ile çalıştırılır.
+- **Udev kuralları:** Tüm uygulamayı root yapmak yerine, yalnızca gerekli donanım dosyalarına yazma izni verilir.
+- **Girdi doğrulama:** Fan modu gibi parametreler yalnızca bilinen değerleri kabul eder.
+
+Güvenlik açığı bulduysanız lütfen [SECURITY.md](SECURITY.md) dosyasındaki talimatları izleyin.
+
+---
+
 ## 🔍 Otomatik Sistem Tespiti Nasıl Çalışır?
 
 Uygulama her açılışta sisteminizi tarar ve bulduğu araçlara göre doğru komutları otomatik seçer:
@@ -46,7 +59,6 @@ Eğer sisteminizde bir araç yüklü değilse ilgili işlem sessizce atlanır �
 - **İşletim Sistemi:** Linux (Ubuntu, Fedora, Debian, Arch, openSUSE, vb.)
 - **Python:** 3.8 veya üstü
 - **Zorunlu:** `python3-tk` (Tkinter)
-- **Fan Kontrolü için:** `pkexec` (Polkit) veya `sudo`
 
 ### Önerilen Araçlar (Otomatik Algılanır)
 ```
@@ -62,24 +74,24 @@ nvidia-settings  # Nvidia GPU için
 ### Yöntem 1: Otomatik Kurulum (Tavsiye Edilen)
 
 ```bash
-git clone https://github.com/KULLANICI_ADINIZ/victus-command-center.git
+git clone https://github.com/mrsebastian34/victus-command-center.git
 cd victus-command-center
 chmod +x install.sh
 sudo ./install.sh
 ```
 
-Kurulum tamamlandıktan sonra uygulama menüsünden **"Victus Command Center"** arayarak çalıştırabilirsiniz.
+Kurulum tamamlandıktan sonra uygulama menüsünden **"Victus Command Center"** arayarak çalıştırabilirsiniz. **Şifre sormaz** — udev kuralları sayesinde fan kontrolü normal kullanıcı olarak çalışır.
 
 ### Yöntem 2: Manuel Çalıştırma (Geliştirici)
 
 ```bash
-git clone https://github.com/KULLANICI_ADINIZ/victus-command-center.git
+git clone https://github.com/mrsebastian34/victus-command-center.git
 cd victus-command-center
 pip3 install -r requirements.txt
-sudo python3 victus_fan.py
+python3 victus_fan.py
 ```
 
-> **Not:** Fan hızı değiştirmek için `sudo` gereklidir. Sıcaklık okuma ve performans modları sudo olmadan da çalışır.
+> **Not:** Kurulum yapılmadıysa fan modu değiştirirken şifre penceresi açılır (pkexec). Sıcaklık okuma ve performans modları şifre gerektirmez.
 
 ---
 
@@ -87,11 +99,14 @@ sudo python3 victus_fan.py
 
 ```
 victus-command-center/
-├── victus_fan.py        # Ana uygulama — HardwareManager + VictusApp
-├── install.sh           # Otomatik kurulum betiği
-├── requirements.txt     # Python bağımlılıkları
-├── victus-fan.desktop   # Masaüstü kısayolu tanımı
-├── victus_icon.png      # Uygulama ikonu
+├── victus_fan.py          # Ana uygulama — HardwareManager + VictusApp
+├── install.sh             # Otomatik kurulum betiği
+├── 99-victus-fan.rules    # Udev kuralları (fan dosyası izinleri)
+├── requirements.txt       # Python bağımlılıkları
+├── victus-fan.desktop     # Masaüstü kısayolu tanımı
+├── victus_icon.png        # Uygulama ikonu
+├── SECURITY.md            # Güvenlik politikası
+├── LICENSE                # MIT Lisansı
 └── .gitignore
 ```
 
@@ -112,6 +127,21 @@ activate_daily_mode()──► Günlük Mod butonu
 kill_games()         ──► Kill Games butonu
 ```
 
+### Güvenlik Mimarisi
+
+```
+Kullanıcı tıklama → VictusApp (normal kullanıcı)
+                       │
+                       ▼
+                  HardwareManager
+                       │
+          ┌────────────┼────────────┐
+          ▼            ▼            ▼
+   Sensör okuma   Fan yazma    Komut çalıştırma
+   (doğrudan)     (udev veya   (shell=False)
+                   pkexec tee)
+```
+
 ---
 
 ## 🤝 Katkıda Bulunma
@@ -123,6 +153,30 @@ Her türlü katkıya açığız! Yeni özellik, hata düzeltme veya belgelendirm
 3. Değişikliklerinizi commit edin: `git commit -m "feat: yeni özellik açıklaması"`
 4. Dalınıza push edin: `git push origin ozellik/yeni-ozellik-adi`
 5. Bir **Pull Request** açın
+
+> 🔒 **Güvenlik açığı bulduysanız** lütfen Issue açmak yerine [GitHub Security Advisories](https://github.com/mrsebastian34/victus-command-center/security/advisories/new) üzerinden gizli bildirim yapın.
+
+### 🔏 GPG İmzalı Commit (Önerilen)
+
+Commit'lerinizin gerçekten sizden geldiğini doğrulamak için GPG imzası kullanmanızı öneririz:
+
+```bash
+# 1. GPG anahtarı oluştur
+gpg --full-generate-key
+
+# 2. Anahtar ID'ni bul
+gpg --list-secret-keys --keyid-format=long
+
+# 3. Git'e kaydet (ID'yi kendi anahtarınla değiştir)
+git config --global user.signingkey <ANAHTAR_ID>
+
+# 4. Otomatik imzalama aç
+git config --global commit.gpgsign true
+
+# 5. Genel anahtarı GitHub'a ekle:
+#    GitHub → Settings → SSH and GPG keys → New GPG key
+gpg --armor --export <ANAHTAR_ID>
+```
 
 ---
 

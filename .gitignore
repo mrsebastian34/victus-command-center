@@ -16,3 +16,26 @@ venv/
 .vscode/
 .idea/
 *.swp
+*.swo
+*~
+
+# Gizli anahtarlar ve sertifikalar — yanlışlıkla commit'i önle
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Ortam değişkenleri (API anahtarları, şifreler vb.)
+.env
+.env.*
+!.env.example
+
+# İşletim sistemi dosyaları
+.DS_Store
+Thumbs.db
+
+# Yedek ve geçici dosyalar
+*.bak
+*.orig
+*.tmp

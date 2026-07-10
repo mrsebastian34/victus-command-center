@@ -226,18 +226,55 @@ class HardwareManager:
         return data
 
     def set_fan_mode(self, mode):
-        """mode=0 -> Turbo (full speed), mode=2 -> Otomatik (BIOS kontrol)"""
+        """
+        Fan modunu değiştirir. mode=0 -> Turbo (full speed), mode=2 -> Otomatik (BIOS kontrol)
+        
+        Güvenlik Stratejisi:
+          1. Önce doğrudan dosyaya yazmayı dene (udev kuralları kuruluysa şifresiz çalışır).
+          2. PermissionError alınırsa → sadece o dosya için 'pkexec tee' ile yaz.
+             Bu sayede tüm GUI'yi root olarak çalıştırmak yerine yalnızca
+             bu tek yazma işlemi için yetki yükseltmesi yapılır.
+        """
         if not self.pwm_path:
             return "HATA: Fan kontrol dosyası (pwm1_enable) bulunamadı."
-            
+        
+        # Güvenlik: mode değeri sadece bilinen değerler olabilir
+        allowed_modes = {0, 2}
+        if mode not in allowed_modes:
+            logger.error(f"Geçersiz fan modu: {mode} (izin verilen: {allowed_modes})")
+            return f"HATA: Geçersiz fan modu: {mode}"
+
         try:
+            # 1. Adım: Doğrudan yazma (udev kuralları kuruluysa başarılı olur)
             with open(self.pwm_path, 'w') as f: 
                 f.write(str(mode))
             logger.info(f"Fan modu değiştirildi: {mode} (0=Turbo, 2=Otomatik)")
             return "BAŞARILI"
         except PermissionError:
-            logger.error("Fan modu değiştirilemedi — yetki yok!")
-            return "YETKİ YOK: Lütfen uygulamayı 'sudo' ile çalıştırın."
+            logger.info("Doğrudan yazma başarısız — pkexec tee ile yetki yükseltmesi deneniyor...")
+            # 2. Adım: Sadece bu dosya yazımı için pkexec tee kullan (shell=False, güvenli)
+            try:
+                result = subprocess.run(
+                    ["pkexec", "tee", self.pwm_path],
+                    input=str(mode),
+                    capture_output=True, text=True, timeout=30
+                )
+                if result.returncode == 0:
+                    logger.info(f"Fan modu pkexec ile değiştirildi: {mode}")
+                    return "BAŞARILI"
+                elif result.returncode == 126:
+                    # Kullanıcı pkexec şifre penceresini iptal etti
+                    logger.warning("Kullanıcı yetki isteğini iptal etti.")
+                    return "İPTAL: Yetki isteği reddedildi."
+                else:
+                    logger.error(f"pkexec tee başarısız (kod={result.returncode}): {result.stderr.strip()}")
+                    return f"HATA: Yetki yükseltme başarısız oldu."
+            except FileNotFoundError:
+                logger.error("pkexec bulunamadı — polkit kurulu değil.")
+                return "YETKİ YOK: Lütfen 'sudo ./install.sh' ile udev kurallarını kurun."
+            except subprocess.TimeoutExpired:
+                logger.error("pkexec zaman aşımına uğradı.")
+                return "HATA: Yetki isteği zaman aşımına uğradı."
         except OSError as e:
             logger.error(f"Fan modu değiştirme hatası: {e}")
             return f"HATA: {str(e)}"
@@ -252,38 +289,96 @@ class HardwareManager:
                 logger.error(f"Fan modu değeri sayıya çevrilemedi: '{raw}'")
         return None
 
-    def _run_command_async(self, cmd):
-        """Bir komutu arka planda (thread ile) çalıştırır, UI'ı dondurmaz."""
+    def _run_command_safe(self, cmd_list):
+        """
+        Bir komutu arka planda (thread ile) GÜVENLİ şekilde çalıştırır.
+        
+        GÜVENLİK: shell=False kullanılır — komut doğrudan çalıştırılır,
+        shell yorumlayıcısından geçmez. Bu sayede shell injection saldırıları önlenir.
+        cmd_list mutlaka bir Python listesi olmalıdır: ["komut", "arg1", "arg2"]
+        """
+        if not isinstance(cmd_list, list):
+            logger.error(f"GÜVENLİK: _run_command_safe'e string verildi, liste bekleniyor: {cmd_list}")
+            return
+        
         def _run():
             try:
-                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=10)
+                result = subprocess.run(cmd_list, capture_output=True, text=True, timeout=10)
                 if result.returncode != 0 and result.stderr.strip():
-                    logger.warning(f"Komut uyarısı ({cmd}): {result.stderr.strip()}")
+                    logger.warning(f"Komut uyarısı ({cmd_list}): {result.stderr.strip()}")
+            except FileNotFoundError:
+                logger.warning(f"Komut bulunamadı: {cmd_list[0]}")
             except subprocess.TimeoutExpired:
-                logger.error(f"Komut zaman aşımına uğradı: {cmd}")
+                logger.error(f"Komut zaman aşımına uğradı: {cmd_list}")
             except Exception as e:
-                logger.error(f"Komut çalıştırılamadı ({cmd}): {e}")
+                logger.error(f"Komut çalıştırılamadı ({cmd_list}): {e}")
         
         thread = threading.Thread(target=_run, daemon=True)
         thread.start()
+
+    # sysfs yazma için izin verilen değerler (whitelist)
+    # Bu listedeki değerler dışında hiçbir şey donanım dosyalarına yazılamaz.
+    _ALLOWED_SYSFS_VALUES = {
+        'auto', 'high', 'low', 'manual',
+        'profile_standard', 'profile_min_sclk', 'profile_peak',
+        'battery', 'balanced', 'performance',
+    }
+    # PWM sayısal değerleri: 0-255 aralığında kabul edilir (aşağıda ayrıca kontrol edilir)
+
+    def _write_sysfs_safe(self, filepath, value):
+        """
+        Bir sysfs dosyasına güvenli şekilde değer yazar.
+        
+        GÜVENLİK:
+          - Path traversal koruması: Dosya yolunun /sys/ altında olduğu doğrulanır.
+          - Değer doğrulama (whitelist): Yalnızca bilinen değerler kabul edilir.
+          - Yetki hatası olursa sessizce loglar (udev kuralları kurulu değilse normal).
+        """
+        # --- Path traversal koruması ---
+        # os.path.realpath() sembolik bağlantıları çözer ve "../" hilelerini engeller.
+        real_path = os.path.realpath(filepath)
+        if not real_path.startswith('/sys/'):
+            logger.error(f"GÜVENLİK: sysfs dışı yola yazma engellendi: {filepath} → {real_path}")
+            return
+        
+        # --- Değer doğrulama (whitelist) ---
+        value_str = str(value).strip()
+        is_allowed_string = value_str in self._ALLOWED_SYSFS_VALUES
+        is_allowed_number = value_str.isdigit() and 0 <= int(value_str) <= 255
+        
+        if not (is_allowed_string or is_allowed_number):
+            logger.error(
+                f"GÜVENLİK: Geçersiz sysfs değeri engellendi: '{value_str}' "
+                f"(izin verilen: {self._ALLOWED_SYSFS_VALUES} veya 0-255 arası sayı)"
+            )
+            return
+        
+        try:
+            with open(real_path, 'w') as f:
+                f.write(value_str)
+            logger.info(f"sysfs yazıldı: {real_path} = {value_str}")
+        except PermissionError:
+            logger.warning(f"sysfs yazma yetki hatası (udev kuralları kurulu değil olabilir): {real_path}")
+        except OSError as e:
+            logger.error(f"sysfs yazma hatası ({real_path}): {e}")
 
     def activate_performance_mode(self):
         """
         Oyun / Yüksek Güç modunu etkinleştirir.
         Tespit edilen araçlara göre doğru komutu dinamik olarak seçer.
+        GÜVENLİK: Tüm komutlar liste formatında, shell=False ile çalışır.
         """
         caps = self.capabilities
 
         # GPU hız profilini maksimuma çek
         if caps['nvidia_settings'] and caps['gpu_vendor'] == 'nvidia':
-            self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=1" 2>/dev/null')
+            self._run_command_safe(["nvidia-settings", "-a", "[gpu:0]/GPUPowerMizerMode=1"])
             logger.info("[Performans] Nvidia GPU: yüksek performans modu.")
         elif caps['gpu_vendor'] == 'amd':
             # AMD GPU için DPM performans seviyesi ayarla
-            self._run_command_async(
-                "for f in /sys/class/drm/card*/device/power_dpm_force_performance_level; "
-                "do [ -f \"$f\" ] && echo high > \"$f\"; done 2>/dev/null"
-            )
+            # GÜVENLİK: Shell for-loop yerine Python glob ile güvenli sysfs yazma
+            for dpm_path in glob.glob('/sys/class/drm/card*/device/power_dpm_force_performance_level'):
+                self._write_sysfs_safe(dpm_path, 'high')
             logger.info("[Performans] AMD GPU: yüksek performans seviyesi.")
         else:
             logger.info("[Performans] Desteklenen GPU bulunamadı, GPU komutu atlandı.")
@@ -291,20 +386,20 @@ class HardwareManager:
         # Parlaklığı %100'e çek
         backlight = caps['backlight_cmd']
         if backlight == 'brightnessctl':
-            self._run_command_async("brightnessctl s 100% 2>/dev/null")
+            self._run_command_safe(["brightnessctl", "s", "100%"])
         elif backlight == 'light':
-            self._run_command_async("light -S 100 2>/dev/null")
+            self._run_command_safe(["light", "-S", "100"])
         elif backlight == 'xbacklight':
-            self._run_command_async("xbacklight -set 100 2>/dev/null")
+            self._run_command_safe(["xbacklight", "-set", "100"])
         else:
             logger.info("[Performans] Parlaklık aracı bulunamadı, atlandı.")
 
         # Güç profilini yüksek performansa ayarla
         pm = caps['power_manager']
         if pm == 'powerprofilesctl':
-            self._run_command_async("powerprofilesctl set performance 2>/dev/null")
+            self._run_command_safe(["powerprofilesctl", "set", "performance"])
         elif pm == 'tuned-adm':
-            self._run_command_async("tuned-adm profile throughput-performance 2>/dev/null")
+            self._run_command_safe(["tuned-adm", "profile", "throughput-performance"])
         else:
             logger.info("[Performans] Güç profil yöneticisi bulunamadı, atlandı.")
 
@@ -314,18 +409,18 @@ class HardwareManager:
         """
         Günlük / Güç Tasarrufu modunu etkinleştirir.
         Tespit edilen araçlara göre doğru komutu dinamik olarak seçer.
+        GÜVENLİK: Tüm komutlar liste formatında, shell=False ile çalışır.
         """
         caps = self.capabilities
 
         # GPU'yu güç tasarrufu moduna al
         if caps['nvidia_settings'] and caps['gpu_vendor'] == 'nvidia':
-            self._run_command_async('nvidia-settings -a "[gpu:0]/GPUPowerMizerMode=0" 2>/dev/null')
+            self._run_command_safe(["nvidia-settings", "-a", "[gpu:0]/GPUPowerMizerMode=0"])
             logger.info("[Günlük] Nvidia GPU: güç tasarrufu modu.")
         elif caps['gpu_vendor'] == 'amd':
-            self._run_command_async(
-                "for f in /sys/class/drm/card*/device/power_dpm_force_performance_level; "
-                "do [ -f \"$f\" ] && echo auto > \"$f\"; done 2>/dev/null"
-            )
+            # GÜVENLİK: Shell for-loop yerine Python glob ile güvenli sysfs yazma
+            for dpm_path in glob.glob('/sys/class/drm/card*/device/power_dpm_force_performance_level'):
+                self._write_sysfs_safe(dpm_path, 'auto')
             logger.info("[Günlük] AMD GPU: otomatik güç yönetimi.")
         else:
             logger.info("[Günlük] Desteklenen GPU bulunamadı, GPU komutu atlandı.")
@@ -333,30 +428,37 @@ class HardwareManager:
         # Parlaklığı %50'ye düşür
         backlight = caps['backlight_cmd']
         if backlight == 'brightnessctl':
-            self._run_command_async("brightnessctl s 50% 2>/dev/null")
+            self._run_command_safe(["brightnessctl", "s", "50%"])
         elif backlight == 'light':
-            self._run_command_async("light -S 50 2>/dev/null")
+            self._run_command_safe(["light", "-S", "50"])
         elif backlight == 'xbacklight':
-            self._run_command_async("xbacklight -set 50 2>/dev/null")
+            self._run_command_safe(["xbacklight", "-set", "50"])
         else:
             logger.info("[Günlük] Parlaklık aracı bulunamadı, atlandı.")
 
         # Güç profilini dengeli moda al
         pm = caps['power_manager']
         if pm == 'powerprofilesctl':
-            self._run_command_async("powerprofilesctl set balanced 2>/dev/null")
+            self._run_command_safe(["powerprofilesctl", "set", "balanced"])
         elif pm == 'tuned-adm':
-            self._run_command_async("tuned-adm profile balanced 2>/dev/null")
+            self._run_command_safe(["tuned-adm", "profile", "balanced"])
         else:
             logger.info("[Günlük] Güç profil yöneticisi bulunamadı, atlandı.")
 
         logger.info("Günlük mod aktif edildi.")
 
     def kill_games(self):
-        """Oyun süreçlerini güvenli şekilde kapatır."""
+        """
+        Oyun süreçlerini güvenli şekilde kapatır.
+        GÜVENLİK: shell=False — her hedef ayrı liste elemanı olarak verilir,
+        shell injection mümkün değildir. Normal kullanıcı olarak çalıştığı için
+        sadece kendi kullanıcısına ait işlemleri öldürebilir.
+        """
         targets = ["steam", "ForzaHorizon4.exe", "cs2"]
         for target in targets:
-            self._run_command_async(f"killall -9 {target} 2>/dev/null")
+            # GÜVENLİK: "--" ile argüman enjeksiyonu önlenir.
+            # Hedef adı "-" ile başlarsa killall onu bayrak olarak yorumlayamaz.
+            self._run_command_safe(["killall", "-9", "--", target])
         logger.info("Oyun kapatma komutları gönderildi.")
 
 

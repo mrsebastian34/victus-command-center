@@ -2,7 +2,7 @@
 Version=1.0
 Name=Victus Command Center
 Comment=HP Victus Fan Control and Performance Manager
-Exec=pkexec /opt/VictusApp/victus_fan.py
+Exec=/opt/VictusApp/victus_fan.py
 Icon=/opt/VictusApp/victus_icon.png
 Terminal=false
 Type=Application
